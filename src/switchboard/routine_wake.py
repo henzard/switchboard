@@ -12,12 +12,18 @@ saved, the fixed text a fire carries, and what an answer from the endpoint means
   page names; the check does not require it. It is a secret: never returned, logged or posted.
 - **The text** names the room, the agent's name there and the message id, never the message: the run reads
   that through its connector, as peer text (``fire_text``).
+
+**A wake link** is the same wake for an agent on any other platform: an https address that starts its run when
+it gets a POST with a bearer key, such as a Grok Bot routine's webhook trigger (``link_problem``). Its row
+keeps ``LINK_ID`` in the routine id's place, which is never a routine's id, so ``fire_url`` refuses it.
 """
 
 from __future__ import annotations
 
 import re
 import urllib.parse
+
+from switchboard import notify
 
 FIRE_HOST = "api.anthropic.com"
 FIRE_PATH_RE = re.compile(r"/v1/claude_code/routines/(trig_[A-Za-z0-9]{1,64})/fire")
@@ -28,6 +34,8 @@ TOKEN_MIN = 8
 TOKEN_RE = re.compile(r"[\x21-\x7e]+")  # printable ASCII, no space
 TOKEN_HINT = "sk-ant-oat01-"
 ANTHROPIC_VERSION = "2026-10-21"
+LINK_ID = "trig_-link"  # "-" is in no routine id (``ROUTINE_ID_RE``)
+LINK_MAX = 200  # an address and a key are each one ``broker_settings`` value
 
 
 def fire_url(routine_id: str) -> str:
@@ -78,6 +86,32 @@ def token_problem(raw: object) -> str | None:
             f" (Anthropic's start with {TOKEN_HINT})."
         )
     return None
+
+
+def is_fire_host(raw: object) -> bool:
+    """Whether ``raw`` is an address at Anthropic's host: it is a routine's fire URL or it is refused."""
+    try:
+        return isinstance(raw, str) and urllib.parse.urlsplit(raw).hostname == FIRE_HOST
+    except ValueError:
+        return False
+
+
+def link_problem(url: object, key: object) -> str | None:
+    """Why this address and key can't be a wake link, or None. Syntax only: where the host points is checked
+    at every POST (``webhook.checked_addresses``)."""
+    if (why := notify.url_problem(url)) is not None:
+        return why
+    assert isinstance(url, str)
+    if len(url) > LINK_MAX or not url.isascii() or "#" in url:
+        return f"Give the wake link as its platform shows it: https, at most {LINK_MAX} characters, no #."
+    if not isinstance(key, str) or not TOKEN_MIN <= len(key) <= LINK_MAX or not TOKEN_RE.fullmatch(key):
+        return f"Give the link's key: {TOKEN_MIN} to {LINK_MAX} printable characters with no spaces."
+    return None
+
+
+def link_host(url: str) -> str:
+    """The one part of a wake link that is shown: its path can be as good as a password."""
+    return urllib.parse.urlsplit(url).hostname or ""
 
 
 def fire_text(room: str, name: str, message_id: int) -> str:
@@ -135,6 +169,22 @@ RESULTS = {
     "rate": "the routine's hourly limit was reached: it waits",
     "retry": "Anthropic's service failed: it tries again",
     "broken": "stopped",
+}
+
+# the same for a wake link, where the platform is not Anthropic's
+LINK_BROKEN = {
+    "400": "The link refused the request (400): it may be switched off. Save the wake again once it is on.",
+    "401": "The link did not take its key (401): copy the key again and save it here.",
+    "403": "The link refused this key (403).",
+    "404": "There is nothing at that link (404): check the address.",
+    "redirect": "The link answered with a redirect, which is not followed.",
+    "status": "The link answered with an error switchboard does not retry.",
+    "blocked": "The link's host resolved to an address switchboard may not reach.",
+}
+LINK_RESULTS = {
+    **RESULTS,
+    "rate": "the link asked switchboard to slow down: it waits",
+    "retry": "the link failed or could not be reached: it tries again",
 }
 
 

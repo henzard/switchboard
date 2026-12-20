@@ -1,5 +1,5 @@
 """A cloud agent's routine wake in a real browser (#1060, DESIGN.md §49.17): on a cloud token's row in
-Settings → Agents, under each of the token's named agents (#1064), **Wake through a Claude routine** opens a
+Settings → Agents, under each of the token's named agents (#1064), **Wake it when it is mentioned** opens a
 box for the fire URL and its token; a URL that is not exactly a fire URL is refused with the reason and
 nothing is saved; Save keeps it, and the row then says only that it is set and the routine id, never the
 token; Remove asks on the row and clears it. On the phone the box fits the width. A hosted broker of its own
@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from conftest import InProcBroker
+from fakes.fire_endpoint import LINK, LINK_HOST, LINK_KEY
 from playwright.sync_api import Page, expect
 from test_agent_tokens_ui import checked_now, revoke_all
 from test_oauth_consent_ui import hosted as hosted  # noqa: F401  (a fixture)
@@ -87,7 +88,7 @@ def test_a_cloud_tokens_row_saves_shows_and_removes_its_routine_wake(
         expect(page.locator(f"#agent-cloud-{tid}-builder")).to_contain_text(f"in {room}")
         expect(page.locator(f"#agent-cloud-agents-{coding['id']}")).to_have_count(0)
         opener = page.locator(f"#agent-wake-open-{k}")
-        expect(opener).to_have_text("Wake through a Claude routine")
+        expect(opener).to_have_text("Wake it when it is mentioned")
         expect(page.locator(f"#agent-wake-open-{coding['id']}-builder")).to_have_count(0)
         opener.click()
         url, tok = page.locator(f"#agent-wake-url-{k}"), page.locator(f"#agent-wake-token-{k}")
@@ -106,7 +107,7 @@ def test_a_cloud_tokens_row_saves_shows_and_removes_its_routine_wake(
         page.locator(f"#agent-wake-url-{k}").fill(URL)
         page.click(f"#agent-wake-save-{k}")
         expect(page.locator(f"#agent-wake-status-{k}")).to_have_text(
-            "Saved. builder is woken through its routine when a message is addressed to it."
+            "Saved. builder is woken when a message is addressed to it."
         )
         box = page.locator(f"#agent-wake-{k}")
         expect(box).to_contain_text("Wakes through a Claude routine · trig_01ExampleRoutine")
@@ -114,7 +115,17 @@ def test_a_cloud_tokens_row_saves_shows_and_removes_its_routine_wake(
         assert b.on_loop(b.state.store.routine_wake_get, tid, "builder")["secret"] == TOKEN
         assert TOKEN not in page.content()
         # the token's other agent has its own wake, still not set
-        expect(page.locator(f"#agent-wake-open-{tid}-chat")).to_have_text("Wake through a Claude routine")
+        expect(page.locator(f"#agent-wake-open-{tid}-chat")).to_have_text("Wake it when it is mentioned")
+        if look == "phone":
+            assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+
+        # a link of another platform replaces it: only its host is shown, its key and path nowhere
+        page.click(f"#agent-wake-open-{k}")
+        page.locator(f"#agent-wake-url-{k}").fill(LINK)
+        page.locator(f"#agent-wake-token-{k}").fill(LINK_KEY)
+        page.click(f"#agent-wake-save-{k}")
+        expect(box).to_contain_text(f"Wakes through a link · {LINK_HOST}")
+        assert LINK_KEY not in page.content() and LINK not in page.content()
         if look == "phone":
             assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
 
@@ -124,7 +135,7 @@ def test_a_cloud_tokens_row_saves_shows_and_removes_its_routine_wake(
         expect(page.locator(f"#agent-wake-status-{k}")).to_have_text(
             "Removed. builder is not woken any more."
         )
-        expect(page.locator(f"#agent-wake-open-{k}")).to_have_text("Wake through a Claude routine")
+        expect(page.locator(f"#agent-wake-open-{k}")).to_have_text("Wake it when it is mentioned")
         assert b.on_loop(b.state.store.routine_wake_get, tid, "builder") is None
     finally:
         revoke_all(hosted)

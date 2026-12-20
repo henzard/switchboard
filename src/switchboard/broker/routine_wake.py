@@ -20,6 +20,9 @@ pinned to the checked address with the certificate verified for the name; one de
 redirect is a failure and never followed; the answer read to a small cap and thrown away. There is no
 idempotency key, so a request that may have gone out is never sent again (``unknown``, which counts as a
 fire).
+
+**A wake link** (an address and key of any platform, ``routine_wake.link_problem``) goes the same way, to the
+saved address: the same checks, deadline and rules. Its address is a secret too; only its host is shown.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import asyncio
 import http.client
 import json
 import logging
+import secrets
 import ssl
 import urllib.parse
 from collections.abc import Callable
@@ -73,24 +77,29 @@ def fire_blocking(
     resolve: webhook.Resolver = webhook.system_resolve,
     context: ssl.SSLContext | None = None,
     port: int | None = None,
+    link: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> Fired:
-    """POST one fire to the routine's URL, within ``TIMEOUT_S``. Blocking: run it in a thread. ``port`` and
-    ``allow_private`` are a test's, for a stand-in endpoint on the loopback; the broker passes neither."""
-    url = routine_wake.fire_url(routine_id)
+    """POST one fire to the routine's URL, or to ``link`` with ``fields`` beside the text, within
+    ``TIMEOUT_S``. Blocking: run it in a thread. ``port`` and ``allow_private`` are a test's, for a
+    stand-in endpoint on the loopback; the broker passes neither."""
+    url = routine_wake.fire_url(routine_id) if link is None else link
     deadline = webhook._Deadline(TIMEOUT_S)
     try:
         host, real_port, ips = webhook.checked_addresses(url, allow_private, resolve)
     except webhook.SendError as e:
         # an address it may not reach stops it; a name that did not resolve is tried again later
         return Fired("broken", broken="blocked") if e.code == "blocked" else Fired("retry")
-    target = urllib.parse.urlsplit(url).path
-    body = json.dumps({"text": text}).encode()
+    parts = urllib.parse.urlsplit(url)
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    body = json.dumps({"text": text, **(fields or {})}).encode()
     headers = {
         "Authorization": f"Bearer {secret}",
-        "anthropic-version": routine_wake.ANTHROPIC_VERSION,
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     }
+    if link is None:
+        headers["anthropic-version"] = routine_wake.ANTHROPIC_VERSION
     ctx = context or ssl.create_default_context()
     for ip in ips:
         try:
@@ -126,18 +135,23 @@ def fire_blocking(
 
 
 # ---------------------------------------------------------------- a token's setting
-def check_save(body: Any) -> tuple[str, str]:
+def check_save(body: Any) -> tuple[str, str, tuple[str, str] | None]:
     """The routine id and token of a save's body (``{"url", "token"}``, nothing else), or ``ValueError`` with
-    the sentence to show."""
+    the sentence to show. For a wake link: ``LINK_ID``, a random stand-in for the token (a new one each save,
+    so the waker sees it was saved again) and the address with its key."""
     if not isinstance(body, dict) or set(body) != {"url", "token"}:
-        raise ValueError("Give the routine's fire URL and its token.")
+        raise ValueError("Give the wake's address and its token.")
+    if not routine_wake.is_fire_host(body["url"]):
+        if (why := routine_wake.link_problem(body["url"], body["token"])) is not None:
+            raise ValueError(why)
+        return routine_wake.LINK_ID, secrets.token_hex(16), (body["url"], body["token"])
     if (why := routine_wake.fire_url_problem(body["url"])) is not None:
         raise ValueError(why)
     if (why := routine_wake.token_problem(body["token"])) is not None:
         raise ValueError(why)
     routine = routine_wake.routine_of(body["url"])
     assert routine is not None
-    return routine, body["token"]
+    return routine, body["token"], None
 
 
 def public(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -147,16 +161,21 @@ def public(row: dict[str, Any] | None) -> dict[str, Any]:
         return {"set": False}
     broken = row.get("broken")
     result = row.get("last_result")
+    is_link = row["routine_id"] == routine_wake.LINK_ID
+    reasons = routine_wake.LINK_BROKEN if is_link else routine_wake.BROKEN
+    results = routine_wake.LINK_RESULTS if is_link else routine_wake.RESULTS
+    which = {"link": routine_wake.link_host(row["link_url"] or "")} if is_link else {}
     return {
         "set": True,
-        "routine": row["routine_id"],
-        "broken": None if broken is None else routine_wake.BROKEN.get(broken, routine_wake.BROKEN["status"]),
+        "routine": None if is_link else row["routine_id"],
+        **which,
+        "broken": None if broken is None else reasons.get(broken, reasons["status"]),
         "last": None
         if row.get("last_at") is None
         else {
             "at": float(row["last_at"]),
             "ok": result == "ok",
-            "result": routine_wake.RESULTS.get(str(result), routine_wake.RESULTS["broken"]),
+            "result": results.get(str(result), results["broken"]),
         },
     }
 
@@ -258,6 +277,8 @@ class Waker:
                 "result": last.get("result"),
                 "broken": pub["broken"] is not None,
             }
+            if "link" in pub:
+                status[p.id]["link"] = True
         self._status = status
         live = {self._agent(r) for r in rows}
         for agent in [a for a in self._policy if a not in live]:
@@ -327,16 +348,25 @@ class Waker:
             return
         assert got is not None
         (tid, name), routine, secret = self._agent(row), str(row["routine_id"]), str(row["secret"])
+        extra: dict[str, Any] = {}
+        key = secret
+        if routine == routine_wake.LINK_ID:
+            key = str(row["link_key"])
+            extra = {
+                "link": str(row["link_url"]),
+                "fields": {"room": got.room, "agent": got.name, "message_id": got.message_id},
+            }
         try:
             res = await asyncio.to_thread(
                 self.fire,
                 routine,
-                secret,
+                key,
                 routine_wake.fire_text(got.room, got.name, got.message_id),
                 allow_private=self.allow_private,
                 resolve=self.resolve,
                 context=self.context,
                 port=self.port,
+                **extra,
             )
         except Exception:
             log.warning("a routine fire failed unexpectedly for token %s", tid)
@@ -407,8 +437,8 @@ def save(
     does not pass; ``LookupError`` for a token that isn't theirs, live and a cloud agent's, or a name that
     isn't one of its agents."""
     agent = _agent_of(state, person_id, token_id, name)
-    routine, secret = check_save(body)
-    if not state.store.routine_wake_set(token_id, agent, person_id, routine, secret):
+    routine, secret, link = check_save(body)
+    if not state.store.routine_wake_set(token_id, agent, person_id, routine, secret, link):
         raise LookupError
     state.store.add_event(
         "routine_wake",

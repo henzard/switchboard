@@ -30,6 +30,9 @@ HOST = "api.anthropic.com"
 ROUTINE = "trig_01TestRoutine42"
 URL = f"https://{HOST}/v1/claude_code/routines/{ROUTINE}/fire"
 TOKEN = "sk-ant-oat01-standin-" + "x" * 40  # a made-up token of the real shape
+LINK_HOST = "hooks.example.com"  # a wake link's host: any agent platform with a webhook trigger
+LINK = f"https://{LINK_HOST}/automations/webhook/0b5c-standin"
+LINK_KEY = "crsr_" + "a1" * 32  # a made-up key of the shape Grok Bot gives
 
 
 class FireEndpoint:
@@ -52,7 +55,9 @@ class FireEndpoint:
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(minutes=5))
             .not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName(HOST), x509.DNSName(LINK_HOST)]), critical=False
+            )
             .sign(key, hashes.SHA256())
         )
         self._dir = tempfile.TemporaryDirectory()
@@ -124,7 +129,7 @@ class FireEndpoint:
         self._t.start()
 
     def resolve(self, host: str, port: int) -> list[str]:
-        return ["127.0.0.1"] if host == HOST else []
+        return ["127.0.0.1"] if host in (HOST, LINK_HOST) else []
 
     def fires(self) -> list[dict[str, Any]]:
         return [r for r in self.requests if r["method"] == "POST"]

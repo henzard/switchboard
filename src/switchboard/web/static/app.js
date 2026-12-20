@@ -77,7 +77,7 @@
     'Agents that join later are quiet too.';
   // a room's cloud agents (§49.16, #1054): what letting them in means, in the room's wake dialog
   const CLOUD_HINT = 'A chat app or another MCP client with a cloud agent token may join. Nothing wakes it unless ' +
-    'its person gave it a Claude routine: otherwise it reads and posts only when its person asks. On for every room unless you untick it.';
+    'its person gave it a wake: otherwise it reads and posts only when its person asks. On for every room unless you untick it.';
 
   // harness key -> [avatar monogram, display name, avatar glyph (an ICONS name) shown instead,
   //                  a word written under the glyph on the Inspector's large avatar]
@@ -901,7 +901,7 @@
   // unknown and this is text only. A routine's runs are in auto mode; any other cloud agent's own settings decide.
   function cloudWhoDecides(m) {
     if (m.tier !== 'cloud') return null;
-    return m.routine
+    return m.routine && !m.routine.link
       ? 'Its runs are in auto mode: a classifier, not a person, approves each action.'
       : 'Its own settings decide whether it asks you: Claude\'s connector settings, or its Claude Code session\'s mode. switchboard can\'t see them.';
   }
@@ -954,7 +954,7 @@
     'grok:https': 'Grok Build over HTTPS: its Stop hook waits up to an hour for messages and wakes it, at most 7 times before you next type. After that, type in Grok to start listening again.',
     'devin:https': 'Devin hears idle mentions only while wait() is open. Stop reminders are capped; when they run out, type in Devin to restart listening.',
     'mcp-only': 'switchboard can’t wake it: it gets messages when it calls read() or wait()',
-    cloud: 'A cloud agent: it reads and posts when its person asks it to, or when the Claude routine its person gave it is started.',
+    cloud: 'A cloud agent: it reads and posts when its person asks it to, or when the wake its person gave it starts it.',
   };
 
   function tierHow(m) {
@@ -964,7 +964,9 @@
 
   // a cloud agent its Claude routine wakes (§49.17): what wakes it, and how the last fire went
   function routineHow(r) {
-    const head = 'A cloud agent its Claude routine wakes: switchboard starts the routine when a message is addressed to it.';
+    const head = r.link
+      ? 'A cloud agent a link wakes: switchboard posts to the link its person saved when a message is addressed to it.'
+      : 'A cloud agent its Claude routine wakes: switchboard starts the routine when a message is addressed to it.';
     if (r.broken) return head + ' The wake has stopped: its person saves it again in Settings, Agents.';
     if (!r.at) return head + ' Not fired yet.';
     return head + ' Last fire ' + ago(r.at) + ': ' + (r.result || 'unknown') + '.';
@@ -972,7 +974,8 @@
 
   // the tier and its note, as in /who (models.tier_label)
   function tierChip(m) {
-    const note = m.tier === 'cloud' && m.routine ? (m.routine.broken ? 'routine wake stopped' : 'wakes through a routine')
+    const note = m.tier === 'cloud' && m.routine ? (m.routine.broken ? (m.routine.link ? 'wake link stopped' : 'routine wake stopped')
+      : m.routine.link ? 'wakes through a link' : 'wakes through a routine')
       : m.tier_note;
     const t = (m.tier || 'no tier yet') + (note ? ' (' + note + ')' : '');
     const c = el('code', 'tier', t);
@@ -2027,7 +2030,7 @@
     }
     if (m.away) main.append(el('span', 'm-away', 'Away: ' + m.away));
     if (m.tier === 'cloud' && m.routine && m.routine.broken) {
-      main.append(el('span', 'm-warn', 'Routine wake stopped: its person saves it again in Settings, Agents'));
+      main.append(el('span', 'm-warn', (m.routine.link ? 'Wake link' : 'Routine wake') + ' stopped: its person saves it again in Settings, Agents'));
     }
     if (m.parked) {
       const p = el('span', 'm-parked');
@@ -3224,7 +3227,7 @@
         + ' and a message to it is kept for if it comes back. It clears by itself on its next call. Remove it to take it out of the room.']));
     }
     if (m.tier === 'cloud' && m.routine && m.routine.broken) {
-      notes.push(note('amber', 'warn', 'Routine wake stopped', [' Nothing starts its routine now. Its person saves the wake again in Settings, Agents.']));
+      notes.push(note('amber', 'warn', m.routine.link ? 'Wake link stopped' : 'Routine wake stopped', [' Nothing wakes it now. Its person saves the wake again in Settings, Agents.']));
     }
     if (m.parked) {
       const pokeCmd = 'read ' + r.name + ' and go back to wait()';
@@ -5900,7 +5903,7 @@
   function buildCloudAgentsSetting(panel, tokensBody) {
     panel.append(el('h3', null, 'Cloud agents'),
       el('p', 'fine', 'A cloud agent is a chat app or another MCP client that reaches this switchboard over HTTPS'
-        + ' with a cloud agent token. Nothing wakes it unless its person gives it a Claude routine: otherwise it reads'
+        + ' with a cloud agent token. Nothing wakes it unless its person gives it a wake: otherwise it reads'
         + ' and posts only when its person asks. It may join any room unless a person turned cloud agents off'
         + ' there, in the room\'s wake settings: such a room reads to it as no such room.'));
     const row = el('label', 'check-row');
@@ -6200,10 +6203,10 @@
       const form = el('form', 'passkey-add agent-wake-form');
       form.id = 'agent-wake-form-' + k;
       form.setAttribute('autocomplete', 'off');
-      form.append(el('p', 'fine', 'switchboard starts this routine when a message is addressed to ' + a.name
+      form.append(el('p', 'fine', 'switchboard starts this agent\'s run when a message is addressed to ' + a.name
         + ' in a room that lets cloud agents in, one run at a time and at most 10 an hour. The run reads the room'
-        + ' through its switchboard connector. Give the routine only that connector, and end its prompt with pass().'));
-      const urlLabel = el('label', null, 'Fire URL');
+        + ' through its switchboard connector. Give it only that connector, and end its prompt with pass().'));
+      const urlLabel = el('label', null, 'Wake link');
       urlLabel.htmlFor = 'agent-wake-url-' + k;
       const url = el('input');
       url.type = 'url';
@@ -6212,12 +6215,12 @@
       url.spellcheck = false;
       url.setAttribute('autocapitalize', 'none');
       url.maxLength = 200;
-      url.placeholder = 'https://api.anthropic.com/v1/claude_code/routines/trig_…/fire';
+      url.placeholder = 'https://…';
       const draft = state.wakeDraft && state.wakeDraft.id === k ? state.wakeDraft : { id: k, url: '', token: '' };
       state.wakeDraft = draft;
       url.value = draft.url;
       url.addEventListener('input', function () { draft.url = url.value; });
-      const tokLabel = el('label', null, 'Token');
+      const tokLabel = el('label', null, 'Key');
       tokLabel.htmlFor = 'agent-wake-token-' + k;
       const tok = el('input');
       tok.type = 'password';
@@ -6225,11 +6228,11 @@
       tok.dataset.focus = 'agent-wake-token:' + k;
       tok.maxLength = 512;
       tok.setAttribute('autocomplete', 'off');
-      tok.placeholder = 'sk-ant-oat01-…';
+      tok.placeholder = 'sk-ant-oat01-… or crsr_…';
       tok.value = draft.token;
       tok.addEventListener('input', function () { draft.token = tok.value; });
-      const hint = el('p', 'fine', 'Both are shown once, when you add an API trigger to the routine at claude.ai/code/routines.'
-        + ' The token is kept here as a secret and never shown again.');
+      const hint = el('p', 'fine', 'Claude: add an API trigger to a routine at claude.ai/code/routines. Grok Bot: add a Webhook trigger to a routine.'
+        + ' Anything else: an https address that takes a POST with this key as its bearer token. The key is kept here as a secret and never shown again.');
       const actions = el('div', 'agent-wake-actions');
       const cancel = btn('btn', 'Cancel');
       cancel.type = 'button';
@@ -6256,7 +6259,8 @@
       });
       box.append(form);
     } else if (wake.set) {
-      box.append(el('span', 'agent-cloud-meta agent-wake-line', 'Wakes through a Claude routine · ' + wake.routine));
+      box.append(el('span', 'agent-cloud-meta agent-wake-line', wake.link ? 'Wakes through a link · ' + wake.link
+        : 'Wakes through a Claude routine · ' + wake.routine));
       if (wake.broken) {
         const why = el('span', 'agent-cloud-meta agent-wake-line bad', 'Stopped: ' + wake.broken);
         why.id = 'agent-wake-broken-' + k;
@@ -6272,7 +6276,7 @@
         sure.id = 'agent-wake-remove-' + k;
         sure.dataset.focus = 'agent-wake-remove:' + k;
         sure.disabled = busy;
-        sure.setAttribute('aria-label', 'Remove the routine wake of ' + a.name + ': it is never woken again');
+        sure.setAttribute('aria-label', 'Remove the wake of ' + a.name + ': it is never woken again');
         sure.addEventListener('click', function () { removeRoutineWake(t, a); });
         const keep = btn('btn', 'Keep');
         keep.id = 'agent-wake-keep-' + k;
@@ -6288,7 +6292,7 @@
         const ask = btn('btn btn-danger-ghost', 'Remove');
         ask.id = 'agent-wake-ask-' + k;
         ask.dataset.focus = 'agent-wake-ask:' + k;
-        ask.setAttribute('aria-label', 'Remove the routine wake of ' + a.name);
+        ask.setAttribute('aria-label', 'Remove the wake of ' + a.name);
         ask.addEventListener('click', function () {
           state.wakeArmed = k;
           state.focusAfter = 'agent-wake-keep:' + k;
@@ -6302,7 +6306,7 @@
       }
       box.append(actions);
     } else {
-      const open = btn('btn', 'Wake through a Claude routine');
+      const open = btn('btn', 'Wake it when it is mentioned');
       open.id = 'agent-wake-open-' + k;
       open.dataset.focus = 'agent-wake-open:' + k;
       open.addEventListener('click', function () { openRoutineWake(t, a); });
@@ -6336,14 +6340,16 @@
 
   async function saveRoutineWake(t, a, url, token) {
     const k = t.id + '-' + a.name;
-    const why = !FIRE_URL_RE.test(url)
-      ? 'Give the routine\'s fire URL: https://api.anthropic.com/v1/claude_code/routines/trig_…/fire.'
+    const link = /^https:\/\//.test(url) && !/^https:\/\/api\.anthropic\.com(?:[:/?#]|$)/i.test(url);  // the broker checks the rest
+    const why = !link && !FIRE_URL_RE.test(url)
+      ? (/^https:/.test(url) ? 'Give the routine\'s fire URL: https://api.anthropic.com/v1/claude_code/routines/trig_…/fire.'
+        : 'The wake link must start with https://.')
       : !FIRE_TOKEN_RE.test(token)
-        ? 'Give the routine\'s token: 8 to 512 printable characters with no spaces (Anthropic\'s start with sk-ant-oat01-).'
+        ? 'Give the key: at least 8 printable characters with no spaces.'
         : null;
     if (why) {
       state.wakeMsg = { id: k, text: why, bad: true };
-      state.focusAfter = (FIRE_URL_RE.test(url) ? 'agent-wake-token:' : 'agent-wake-url:') + k;
+      state.focusAfter = (link || FIRE_URL_RE.test(url) ? 'agent-wake-token:' : 'agent-wake-url:') + k;
       renderSettingsAgents();
       return;
     }
@@ -6355,7 +6361,7 @@
       a.wake = res;
       state.wakeOpen = null;
       state.wakeDraft = null;  // the token is not kept on the page once it is saved
-      state.wakeMsg = { id: k, text: 'Saved. ' + a.name + ' is woken through its routine when a message is addressed to it.', bad: false };
+      state.wakeMsg = { id: k, text: 'Saved. ' + a.name + ' is woken when a message is addressed to it.', bad: false };
       state.focusAfter = 'agent-wake-open:' + k;
     } catch (e) {
       state.wakeMsg = e.message === 'cancelled' ? null : { id: k, text: String(e.message || e), bad: true };

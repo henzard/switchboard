@@ -69,6 +69,7 @@ from switchboard.models import (
     valid_host,
 )
 from switchboard.models import session_key as make_session_key
+from switchboard.routine_wake import LINK_ID
 from switchboard.search import SNIPPET_TOKENS, markers
 from switchboard.store_engine import PerEngine
 
@@ -996,6 +997,7 @@ ROUTINE_WAKE_DELETE_AGENT = text("DELETE FROM routine_wakes WHERE token_id=:toke
 ROUTINE_WAKES_DELETE_OF = text(
     "DELETE FROM routine_wakes WHERE token_id IN (SELECT id FROM agent_tokens WHERE person_id=:person)"
 )
+ROUTINE_WAKE_TOKENS_OF = text("SELECT id FROM agent_tokens WHERE person_id=:person")
 ROUTINE_WAKE_GET = text("SELECT * FROM routine_wakes WHERE token_id=:token AND name=:name")
 ROUTINE_WAKES_OF_TOKEN = text("SELECT * FROM routine_wakes WHERE token_id=:token ORDER BY name")
 ROUTINE_WAKES_LIVE = text(
@@ -3768,6 +3770,8 @@ class Store:
             self.sql.run(AGENT_TOKENS_REVOKE_OF, {"now": now, "person": person_id})
             self.sql.run(MCP_SESSIONS_DELETE_OF, {"person": person_id})
             self.sql.run(ROUTINE_WAKES_DELETE_OF, {"person": person_id})  # their routine wakes go too (#1060)
+            for t in self.sql.all(ROUTINE_WAKE_TOKENS_OF, {"person": person_id}):
+                self._wake_links_delete(int(t[0]))
             return self.web_session_delete_person(person_id)
 
     def person_set_admin(self, person_id: int, admin: bool) -> bool:
@@ -3853,6 +3857,7 @@ class Store:
             # a revoked token opens nothing again: what its MCP sessions were goes with it (#823)
             self.sql.run(MCP_SESSIONS_DELETE_TOKEN, {"token": token_id})
             self.sql.run(ROUTINE_WAKE_DELETE_TOKEN, {"token": token_id})  # and its routine wake (#1060)
+            self._wake_links_delete(token_id)
             r = self.sql.all(AGENT_TOKEN_BY_ID, {"id": token_id})[0]
         return AgentTokenRow.from_row(r)
 
@@ -3865,6 +3870,7 @@ class Store:
             # a revoked token opens nothing again: what its MCP sessions were goes with it (#823)
             self.sql.run(MCP_SESSIONS_DELETE_TOKEN, {"token": token_id})
             self.sql.run(ROUTINE_WAKE_DELETE_TOKEN, {"token": token_id})  # and its routine wake (#1060)
+            self._wake_links_delete(token_id)
             r = self.sql.all(AGENT_TOKEN_BY_ID, {"id": token_id})[0]
         return AgentTokenRow.from_row(r)
 
@@ -3876,22 +3882,42 @@ class Store:
     # ------------------------------------------- a cloud agent's routine wake (#1060, #1064, §49.17)
     # One row a cloud token's named agent: the wake belongs to the agent, not its token.
     def routine_wake_get(self, token_id: int, name: str) -> dict[str, Any] | None:
-        """The ``routine_wakes`` row of a token's agent as a dict, or None."""
+        """The ``routine_wakes`` row of a token's agent as a dict (``_wake_row``), or None."""
         row = self.sql.one(ROUTINE_WAKE_GET, {"token": token_id, "name": name})
-        return None if row is None else {k: row[k] for k in row.keys()}
+        return None if row is None else self._wake_row(row)
+
+    # A wake link's address and key are two ``broker_settings`` rows, ``wake_link:<token>:<name>:url`` and
+    # ``:key``, beside its ``routine_wakes`` row: written with it and deleted with it, in one transaction.
+    def _wake_row(self, row: Any) -> dict[str, Any]:
+        """The row as a dict, with ``link_url`` and ``link_key`` (None for a Claude routine)."""
+        d = {k: row[k] for k in row.keys()}
+        prefix = f"wake_link:{d['token_id']}:{d['name']}:"
+        link = d["routine_id"] == LINK_ID
+        d["link_url"] = self.setting_get(prefix + "url") if link else None
+        d["link_key"] = self.setting_get(prefix + "key") if link else None
+        return d
+
+    def _wake_links_delete(self, token_id: int, name: str | None = None) -> None:
+        """Inside the caller's transaction: the links of a token's agent, or of all of its agents."""
+        prefix = f"wake_link:{token_id}:" + ("" if name is None else f"{name}:")
+        self.sql.run(SETTINGS_DELETE_PREFIX, {"n": len(prefix), "prefix": prefix})
 
     def routine_wakes_of(self, token_id: int) -> list[dict[str, Any]]:
         """The ``routine_wakes`` rows of a token's agents as dicts, by name."""
-        return [
-            {k: r[k] for k in r.keys()} for r in self.sql.all(ROUTINE_WAKES_OF_TOKEN, {"token": token_id})
-        ]
+        return [self._wake_row(r) for r in self.sql.all(ROUTINE_WAKES_OF_TOKEN, {"token": token_id})]
 
     def routine_wakes_live(self) -> list[dict[str, Any]]:
         """Every routine wake whose token is a live cloud agent's, with the token's ``device``."""
-        return [{k: r[k] for k in r.keys()} for r in self.sql.all(ROUTINE_WAKES_LIVE)]
+        return [self._wake_row(r) for r in self.sql.all(ROUTINE_WAKES_LIVE)]
 
     def routine_wake_set(
-        self, token_id: int, name: str, person_id: int | None, routine_id: str, secret: str
+        self,
+        token_id: int,
+        name: str,
+        person_id: int | None,
+        routine_id: str,
+        secret: str,
+        link: tuple[str, str] | None = None,
     ) -> bool:
         """Save the routine wake of the agent ``name`` on ``person_id``'s own live cloud token: a new save
         clears a broken wake and its last result. False (nothing written) when the token is not theirs, not
@@ -3909,6 +3935,11 @@ class Store:
                     "now": self.clock.now(),
                 },
             )
+            self._wake_links_delete(token_id, name)
+            if link is not None:
+                for part, value in zip(("url", "key"), link, strict=True):
+                    key = f"wake_link:{token_id}:{name}:{part}"
+                    self.sql.run(SETTING_INSERT, {"key": key, "value": value})
         return True
 
     def _routine_wake_token_of(self, token_id: int, person_id: int | None) -> bool:
@@ -3923,6 +3954,7 @@ class Store:
             if not self._routine_wake_token_of(token_id, person_id):
                 return False
             self.sql.run(ROUTINE_WAKE_DELETE_AGENT, {"token": token_id, "name": name})
+            self._wake_links_delete(token_id, name)
         return True
 
     def routine_wake_tried(
