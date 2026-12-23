@@ -10,6 +10,7 @@ agents; the name is a label its person's own agent picks, and changes nothing it
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -20,7 +21,19 @@ from switchboard.models import session_key as make_session_key
 
 # a cloud agent's session (#1064): its token's id and the name it joined with, which ``agent_http`` names it
 TOKEN_SESSION_RE = re.compile(r"token-([1-9][0-9]{0,17}):([a-z][a-z0-9_-]{0,23})")
-MAX_AGENTS = 5  # named agents a cloud token may be at once (#1064)
+
+
+def _max_agents(raw: str | None) -> int:
+    """Named agents a cloud token may be at once (#1064): 5, or SWITCHBOARD_CLOUD_MAX_AGENTS (1 to 100)."""
+    if raw is None or not raw.strip():
+        return 5
+    n = int(raw)  # a typo stops the server at start, never a silent default
+    if not 1 <= n <= 100:
+        raise ValueError("SWITCHBOARD_CLOUD_MAX_AGENTS must be 1 to 100")
+    return n
+
+
+MAX_AGENTS = _max_agents(os.environ.get("SWITCHBOARD_CLOUD_MAX_AGENTS"))
 TOO_MANY = (
     f"this cloud agent's token is {MAX_AGENTS} agents already, each in a room under its own name: join as one"
     " of them, or leave() every room as one first"

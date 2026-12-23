@@ -152,3 +152,16 @@ def test_what_waits_for_a_cloud_agent_is_unread_never_a_fault() -> None:
     assert line(2, {"broken": "the routine was removed"}) == "2 unread: its routine wake stopped"
     for r in (None, {"broken": None}, {"broken": "x"}):
         assert "poke" not in (line(1, r) or "")
+
+
+def test_max_agents_defaults_to_five_and_reads_the_setting():
+    from switchboard.adapters.cloud import _max_agents
+
+    assert _max_agents(None) == 5
+    assert _max_agents("  ") == 5
+    assert _max_agents("20") == 20
+    for bad in ("0", "101", "-3"):
+        with pytest.raises(ValueError):
+            _max_agents(bad)
+    with pytest.raises(ValueError):
+        _max_agents("lots")
